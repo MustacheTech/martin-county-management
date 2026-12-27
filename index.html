@@ -32,6 +32,22 @@
   #save { background:var(--on); border-color:var(--on); color:#fff; font-size:24px; min-height:72px; }
   #save:disabled { opacity:.6; }
   #msg { font-weight:700; margin:0 0 8px; } #msg:empty { display:none; } #msg.bad { color:var(--bad); }
+  #save[hidden], #undo[hidden], [hidden] { display:none; }
+  #home-link { width:auto; min-height:52px; padding:6px 18px; margin-top:8px; }
+  .big { min-height:84px; margin-bottom:12px; font-size:23px; text-align:left; display:flex; justify-content:space-between; align-items:center; gap:12px; }
+  .big b { background:var(--bad); color:#fff; border-radius:999px; min-width:44px; padding:4px 12px; text-align:center; }
+  .big b.calm { background:#5d6354; }
+  .line { display:grid; gap:8px; align-items:stretch; background:var(--card); border-radius:12px; padding:8px; margin-bottom:10px; }
+  .buy { grid-template-columns:minmax(0,1fr) 92px; } .stock { grid-template-columns:minmax(0,1fr) 60px 40px 60px; gap:4px; }
+  .line button { text-align:left; } .line small, .task small { display:block; font-weight:400; font-size:17px; }
+  .line .side { text-align:center; font-size:17px; padding:6px; } .stock .side { font-size:30px; }
+  .stock output { align-self:center; text-align:center; font-weight:800; font-size:24px; }
+  .stock .name { border-color:transparent; padding:6px; font-size:19px; } #view .chips button { padding:6px 2px; font-size:18px; } .low { box-shadow:inset 7px 0 var(--bad); } .low output, .miss { color:var(--bad); font-weight:700; }
+  .got::before { content:"\2610"; font-size:28px; position:absolute; left:10px; top:4px; }
+  .line .got { position:relative; padding-left:46px; }
+  .amount { grid-column:1/-1; }
+  .task { text-align:left; margin-bottom:10px; }
+  #undo { margin-bottom:8px; } .note { margin:0 0 16px; }
   .hunt { background:var(--card); border-radius:12px; padding:12px 14px; margin-bottom:10px; overflow-wrap:anywhere; }
   .hunt p { margin:0; }
 </style>
@@ -39,7 +55,10 @@
 <body>
 <main>
   <p class="app">Martin County Management</p>
-  <h1>Save a hunt</h1>
+  <button id="home-link" type="button" hidden>&lsaquo; Back</button>
+  <h1 id="title" tabindex="-1">Loading…</h1>
+  <div id="view"></div>
+  <section id="hunts" hidden>
   <form id="form" novalidate>
     <fieldset><label for="date">Date</label><input id="date" type="date"></fieldset>
     <fieldset><legend>Session</legend><div class="row" data-pick="session" data-options="Morning|Evening"></div></fieldset>
@@ -66,8 +85,9 @@
   </form>
   <h2>Saved hunts</h2>
   <div id="list">Loading…</div>
+  </section>
 </main>
-<footer><div><p id="msg" role="status"></p><button id="save" type="button">Save hunt</button></div></footer>
+<footer><div><p id="msg" role="status"></p><button id="undo" type="button" hidden>Undo</button><button id="save" type="button" hidden>Save</button></div></footer>
 <script>
 const $ = id => document.getElementById(id);
 const TYPED = ['date', 'hunter', 'stand', 'speed', 'result', 'start', 'end', 'temperature', 'route'];
@@ -120,14 +140,10 @@ async function ask(request) {
       body: JSON.stringify({ ...request, key: link.key }) });
     answer = await reply.json();
   } catch (e) {
-    throw new Error('No answer from the log. Check your signal and try again.');
+    throw new Error('No answer. Check your signal.');
   }
   if (answer.error) throw new Error(answer.error);
-  return answer.hunts;
-}
-function load() {
-  readLink();
-  ask({ action: 'list' }).then(list).catch(e => { $('list').textContent = 'Could not load. ' + e.message; });
+  return answer;
 }
 function list(hunts) {
   $('list').replaceChildren(...hunts.map(h => {
@@ -159,7 +175,7 @@ function save() {
   busy = $('save').disabled = true; say('Saving…');
   const done = () => { busy = $('save').disabled = false; };
   ask({ action: 'save', hunt })
-    .then(hunts => { done(); reset(); list(hunts); say('Saved.'); })
+    .then(({ hunts }) => { done(); reset(); data.hunts = hunts; keep(DATA, data); list(hunts); say('Saved.'); })
     .catch(e => { done(); say('Not saved. ' + e.message + ' Your entry is still here.', true); });
 }
 
@@ -169,7 +185,6 @@ $('less').onclick = () => { deer = Math.max(0, deer - 1); changed(); };
 $('more').onclick = () => { deer++; changed(); };
 $('form').oninput = changed;
 $('form').onsubmit = e => e.preventDefault();
-$('save').onclick = save;
 function restore() {
   $('date').value = today();
   try {
@@ -179,7 +194,273 @@ function restore() {
   show();
 }
 restore();
-load();
+
+// ---- Supplies, lists and tasks ----
+// Every tap shows at once and waits in `queue` until the Sheet has it, so a weak signal loses nothing.
+const DATA = 'mcm-data', QUEUE = 'mcm-queue';
+const FOOD = ['Fridge', 'Freezer', 'Pantry'], TRUCK = ['Tools', 'Hunting gear'], PLACES = [...FOOD, 'Hardware', ...TRUCK];
+const LISTS = {
+  grocery: { title: 'Grocery list', places: FOOD, verb: 'Get', none: 'Nothing to buy.' },
+  hardware: { title: 'Hardware list', places: ['Hardware'], verb: 'Get', none: 'Nothing to buy.' },
+  truck: { title: 'Truck list', places: TRUCK, verb: 'Load', none: 'Nothing to load.' } };
+const STATUSES = ['Up Next', 'In Progress', 'Backlog', 'Done'];
+const EMPTY = { hunts: [], items: [], tasks: [], people: [] };
+let data = stored(DATA) || EMPTY, memory = [], sending = false, here = { at: 'home' }, last = null, lastCheck = 0, search = '', trouble = '';
+
+function stored(name) { try { return JSON.parse(localStorage.getItem(name)); } catch (e) { return null; } }
+function keep(name, value) { try { localStorage.setItem(name, JSON.stringify(value)); return true; } catch (e) { return false; } }
+// Read from storage each time, so two open tabs cannot overwrite each other's waiting changes.
+function queue() { return stored(QUEUE) || memory; }
+function setQueue(ops) { memory = keep(QUEUE, ops) ? [] : ops; }
+
+function el(tag, text, more = {}) { return Object.assign(document.createElement(tag), { textContent: text }, more); }
+function press(text, act, className = '') { const b = button(text, act); b.className = className; return b; }
+
+// What the Sheet last said, plus everything still waiting to be sent.
+function now() {
+  const items = data.items.map(i => ({ ...i })), tasks = data.tasks.map(t => ({ ...t }));
+  for (const op of queue()) {
+    if (op.what === 'count') { const i = items.find(x => x.id === op.item); if (i) i.have = Math.max(0, i.have + op.by); continue; }
+    const list = op.what === 'item' ? items : tasks, given = op[op.what], old = list.find(x => x.id === given.id);
+    if (old) Object.assign(old, given, op.what === 'item' ? { have: old.have } : {}); else list.push({ ...given });
+  }
+  return { items: items.filter(i => !i.hidden), tasks };
+}
+function shortage(all) {
+  return all.items.map(item => {
+    const uses = all.tasks.filter(t => t.status !== 'Done' && t.needs.includes(item.id));
+    return { item, uses, short: Math.max(item.want, uses.length ? 1 : 0) - item.have };
+  }).filter(s => s.short > 0);
+}
+function add(op) { setQueue([...queue(), { ...op, id: newId() }]); trouble = ''; send(); }
+
+async function send() {
+  if (sending) return;
+  readLink(); sending = true;
+  const ops = queue();
+  try {
+    const answer = await ask(ops.length ? { action: 'change', ops: ops.slice(0, 200) } : { action: 'all' });
+    const sent = new Set(ops.slice(0, 200).map(o => o.id));
+    setQueue(queue().filter(o => !sent.has(o.id)));
+    data = { hunts: answer.hunts, items: answer.items, tasks: answer.tasks, people: answer.people };
+    keep(DATA, data); trouble = ''; sending = false;
+    list(data.hunts);
+    if (answer.refused?.length) say('One change was not saved. ' + answer.refused[0].why, true);
+    if (queue().length) send();
+  } catch (e) {
+    sending = false; trouble = e.message;
+    if (/does not open/.test(e.message)) { data = EMPTY; try { localStorage.removeItem(DATA); } catch (x) {} }
+    if (!data.hunts.length) $('list').textContent = 'Could not load. ' + e.message;
+  }
+  if (!['item', 'task'].includes(here.at) && !document.querySelector('.amount')) draw(); // never wipe what is being typed
+}
+
+// Screens. The phone's own Back button works too, and the address never changes, so the personal link stays in it.
+function go(at, more = {}) { history.pushState({ at, ...more }, ''); here = { at, ...more }; search = ''; open_(); }
+function open_() { last = null; say(''); draw(); scrollTo(0, 0); $('title').focus({ preventScroll: true }); }
+onpopstate = e => { here = e.state || { at: 'home' }; open_(); };
+$('home-link').onclick = () => history.back();
+
+function draw() {
+  const screen = LISTS[here.at] ? 'list' : here.at, spot = document.activeElement?.dataset?.k;
+  $('home-link').hidden = here.at === 'home';
+  $('hunts').hidden = here.at !== 'hunt'; $('view').hidden = here.at === 'hunt';
+  $('save').hidden = !['hunt', 'item', 'task'].includes(here.at);
+  $('save').textContent = here.at === 'hunt' ? 'Save hunt' : 'Save'; $('save').onclick = save;
+  $('undo').hidden = !last;
+  $('title').textContent = 'Save a hunt';
+  if (screen !== 'hunt') $('view').replaceChildren(...SCREENS[screen](now()));
+  if (spot) document.querySelector(`[data-k="${CSS.escape(spot)}"]`)?.focus({ preventScroll: true });
+  footer();
+}
+function footer() { document.querySelector('footer').hidden = !$('msg').textContent && $('undo').hidden && $('save').hidden; }
+new MutationObserver(footer).observe($('msg'), { childList: true, characterData: true, subtree: true });
+
+function waiting() {
+  const n = queue().length;
+  if (trouble) return [el('p', (n ? `${n} change${n > 1 ? 's' : ''} waiting to be sent. ` : '') + trouble, { className: 'note miss' })];
+  return !data.items.length && sending ? [el('p', 'Loading…', { className: 'note' })] : [];
+}
+function count(item, by, text) {
+  add({ what: 'count', item: item.id, by });
+  last = text ? { item, by } : null;
+  draw(); say(text || '');
+}
+$('undo').onclick = () => { if (last) count(last.item, -last.by); };
+
+const SCREENS = {
+  home(all) {
+    $('title').textContent = 'What do you need?';
+    const short = shortage(all), row = (text, at, n, calm) => {
+      const b = press('', () => go(at), 'big'); b.append(el('span', text));
+      if (n) b.append(el('b', n, { className: calm ? 'calm' : '' }));
+      return b;
+    };
+    return [...waiting(),
+      ...Object.entries(LISTS).map(([at, l]) => row(l.title, at, short.filter(s => l.places.includes(s.item.place)).length)),
+      row('Supplies and tools', 'supplies'), row('Property tasks', 'tasks', all.tasks.filter(t => t.status !== 'Done').length, true),
+      row('Hunts', 'hunt')];
+  },
+  list(all) {
+    const l = LISTS[here.at], short = shortage(all).filter(s => l.places.includes(s.item.place)), out = waiting();
+    $('title').textContent = l.title;
+    out.push(el('p', short.length ? `${short.length} left. Tap each one when you have it.` : data.items.length ? l.none + ' Everything is stocked.' : '', { className: 'note' }));
+    for (const place of l.places) {
+      const rows = short.filter(s => s.item.place === place);
+      if (rows.length) out.push(el('h2', place), ...rows.map(s => buyLine(s, l)));
+    }
+    out.push(press('Add an item', () => go('item', { place: l.places[0] })));
+    return out;
+  },
+  supplies(all) {
+    $('title').textContent = 'Supplies and tools';
+    const at = here.place || 'Fridge', chips = el('div', '', { className: 'row chips' }), rows = el('div', ''), find = el('input', '', { type: 'search', value: search, placeholder: 'Find an item' });
+    chips.style.setProperty('--n', 3);
+    PLACES.forEach(p => {
+      const b = press(p, () => { here.place = p; history.replaceState(here, ''); search = ''; draw(); });
+      b.setAttribute('aria-pressed', !search && p === at); b.dataset.k = 'place-' + p; chips.append(b);
+    });
+    find.setAttribute('aria-label', 'Find an item'); find.dataset.k = 'find';
+    const fill = () => {
+      const want = search.trim().toLowerCase();
+      const found = all.items.filter(i => want ? i.name.toLowerCase().includes(want) : i.place === at).sort((a, b) => a.name.localeCompare(b.name));
+      rows.replaceChildren(...found.map(stockLine));
+      if (!found.length) rows.append(el('p', want ? 'Nothing by that name.' : 'Nothing here yet.'));
+      if (want) chips.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', false));
+    };
+    find.oninput = () => { search = find.value; fill(); };
+    fill();
+    return [...waiting(), chips, el('p', '', { className: 'gap' }), find, el('p', '', { className: 'gap' }), rows, press('Add an item', () => go('item', { place: at }))];
+  },
+  tasks(all) {
+    $('title').textContent = 'Property tasks';
+    const out = [...waiting(), press('Add a task', () => go('task'))];
+    for (const status of STATUSES) {
+      const rows = all.tasks.filter(t => t.status === status);
+      if (!rows.length) continue;
+      const cards = rows.map(t => taskCard(t, all.items));
+      if (status === 'Done') { const d = el('details', ''); d.append(el('summary', `Done (${rows.length})`), ...cards); out.push(d); }
+      else out.push(el('h2', `${status} (${rows.length})`), ...cards);
+    }
+    return out;
+  },
+  item(all) {
+    const old = all.items.find(i => i.id === here.id), item = old || { id: newId(), name: '', place: here.place || 'Pantry', have: 0, want: 1 };
+    $('title').textContent = old ? 'Change an item' : 'Add an item';
+    const name = field('Name', { value: item.name, maxLength: 100 }), have = field('On the property now', number(item.have)), want = field('How many to keep there', number(item.want));
+    const place = choices('Where it goes', PLACES, [item.place]);
+    const read = hidden => ({ id: item.id, name: name.input.value.trim(), place: place.picked()[0], want: +want.input.value, hidden });
+    $('save').onclick = () => {
+      const got = read(''), n = +have.input.value;
+      if (!got.name) return say('Give the item a name.', true);
+      if (![n, got.want].every(x => Number.isInteger(x) && x >= 0 && x <= 99999)) return say('Use whole numbers.', true);
+      if (!old && now().items.some(i => i.name.toLowerCase() === got.name.toLowerCase())) return say('That item is already on the list.', true);
+      add({ what: 'item', item: old ? got : { ...got, have: n } });
+      if (old && n !== old.have) add({ what: 'count', item: item.id, by: n - old.have });
+      history.back();
+    };
+    const out = [name, have, want, place];
+    if (old) {
+      let sure = false;
+      const stop = press('Stop tracking this item', () => {
+        if (!sure) { sure = true; stop.textContent = 'Tap again to take it off every list'; return; }
+        add({ what: 'item', item: { ...read('yes'), name: old.name, place: old.place, want: old.want } }); history.back();
+      });
+      out.push(stop);
+    }
+    return out;
+  },
+  task(all) {
+    const old = all.tasks.find(t => t.id === here.id), t = old || { id: newId(), task: '', zone: '', status: 'Up Next', who: [], needs: [], notes: '' };
+    $('title').textContent = old ? 'Change a task' : 'Add a task';
+    const name = field('Task', { value: t.task, maxLength: 200 }), notes = field('Notes', { value: t.notes, rows: 3 }, 'textarea');
+    const status = choices('Status', STATUSES, [t.status]), zone = choices('Where', ['Inside', 'Outside', 'Both'], [t.zone]);
+    const who = choices('Who', [...new Set([...data.people, ...t.who])], t.who, true), needs = picker(t.needs, all.items);
+    $('save').onclick = () => {
+      if (!name.input.value.trim()) return say('Give the task a name.', true);
+      add({ what: 'task', task: { id: t.id, task: name.input.value.trim(), zone: zone.picked()[0] || '', status: status.picked()[0], who: who.picked(), needs: needs.picked(), notes: notes.input.value.trim() } });
+      history.back();
+    };
+    return [name, status, who, zone, needs, notes];
+  }
+};
+
+function buyLine({ item, uses, short }, l) {
+  const line = el('div', '', { className: 'line buy' });
+  // Rows move up when one is checked, so a second quick tap would hit the wrong item. Ignore it.
+  const got = n => { if (Date.now() - lastCheck < 600) return; lastCheck = Date.now(); count(item, n, `${item.name}: ${l.verb === 'Load' ? 'loaded' : 'got'} ${n}.`); };
+  const check = press(item.name, () => got(short), 'got');
+  check.append(el('small', `${l.verb} ${short} · have ${item.have}, keep ${item.want}`));
+  if (uses.length) check.append(el('small', 'For: ' + uses.map(t => t.task).join(', ')));
+  const other = press('Other amount', () => {
+    if (line.querySelector('form')) return line.querySelector('form').remove();
+    const form = el('form', '', { className: 'row amount' }), n = el('input', '', number(short)), ok = el('button', 'Got this many');
+    n.setAttribute('aria-label', 'How many ' + item.name); n.min = 1; form.append(n, ok);
+    form.onsubmit = e => { e.preventDefault(); const v = +n.value; if (Number.isInteger(v) && v > 0 && v <= 99999) got(v); else say('Use a whole number, 1 or more.', true); };
+    line.append(form); n.focus(); n.select();
+  }, 'side');
+  other.setAttribute('aria-label', 'Other amount of ' + item.name);
+  line.append(check, other);
+  return line;
+}
+function stockLine(item) {
+  const line = el('div', '', { className: 'line stock' + (item.have < item.want ? ' low' : '') });
+  const name = press(item.name, () => go('item', { id: item.id }), 'name');
+  name.append(el('small', `Keep ${item.want}` + (item.have < item.want ? ' · low' : '')));
+  const less = press('\u2212', () => { if (item.have > 0) count(item, -1); }, 'side'), more = press('+', () => count(item, 1), 'side');
+  less.dataset.k = 'less-' + item.id; more.dataset.k = 'more-' + item.id;
+  less.setAttribute('aria-label', 'One fewer ' + item.name); more.setAttribute('aria-label', 'One more ' + item.name);
+  line.append(name, less, el('output', item.have), more);
+  return line;
+}
+function taskCard(t, items) {
+  const card = press(t.task, () => go('task', { id: t.id }), 'task');
+  const about = [t.zone, t.who.join(', ')].filter(Boolean).join(' · ');
+  if (about) card.append(el('small', about));
+  const needs = t.needs.map(id => items.find(i => i.id === id)).filter(Boolean), missing = needs.filter(i => !i.have);
+  if (needs.length) card.append(el('small', 'Needs: ' + needs.map(i => i.name).join(', ')));
+  if (missing.length && t.status !== 'Done') card.append(el('small', 'Not on the property: ' + missing.map(i => i.name).join(', '), { className: 'miss' }));
+  if (t.notes) card.append(el('small', t.notes));
+  return card;
+}
+
+let labels = 0;
+function number(value) { return { type: 'number', inputMode: 'numeric', min: 0, max: 99999, value }; }
+function field(label, more, tag = 'input') {
+  const box = el('fieldset', ''), id = 'f' + ++labels;
+  box.input = el(tag, '', { id, autocomplete: 'off', ...more });
+  box.append(el('label', label, { htmlFor: id }), box.input);
+  return box;
+}
+function choices(label, options, chosen, many) {
+  const box = el('fieldset', ''), row = el('div', '', { className: 'row' }), picked = new Set(chosen.filter(Boolean));
+  const paint = () => row.childNodes.forEach(b => b.setAttribute('aria-pressed', picked.has(b.textContent)));
+  row.append(...options.map(o => button(o, () => { if (many && picked.has(o)) picked.delete(o); else { if (!many) picked.clear(); picked.add(o); } paint(); })));
+  box.append(el('legend', label), row); paint();
+  box.picked = () => [...picked];
+  return box;
+}
+// Chosen things show as pressed buttons; typing finds more.
+function picker(chosen, items) {
+  const box = field('Tools and materials needed', { type: 'search', placeholder: 'Type to find an item' }), row = el('div', '', { className: 'row gap' }), picked = new Set(chosen);
+  const paint = () => {
+    const want = box.input.value.trim().toLowerCase();
+    const shown = items.filter(i => picked.has(i.id)).concat(want ? items.filter(i => !picked.has(i.id) && i.name.toLowerCase().includes(want)).slice(0, 8) : []);
+    row.replaceChildren(...shown.map(i => { const b = button(i.name, () => { if (!picked.delete(i.id)) picked.add(i.id); box.input.value = ''; paint(); }); b.setAttribute('aria-pressed', picked.has(i.id)); return b; }));
+  };
+  box.input.oninput = paint; box.append(row); paint();
+  box.picked = () => [...picked];
+  return box;
+}
+
+// Try again when the signal returns or the app is reopened.
+addEventListener('online', send);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) send(); });
+setInterval(() => { if (!document.hidden && queue().length) send(); }, 20000);
+here = history.state?.at ? history.state : here;
+list(data.hunts);
+send();
+draw();
 </script>
 </body>
 </html>
