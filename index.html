@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https://script.google.com https://script.googleusercontent.com">
+<title>Martin County Management</title>
+<style>
+  :root { --ink:#1c2118; --paper:#f4f2ea; --card:#fff; --line:#8b8f80; --on:#24502c; --bad:#a31515; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink); font:20px/1.35 system-ui,sans-serif; }
+  main { max-width:560px; margin:auto; padding:16px 14px 130px; }
+  .app { margin:0; font-weight:700; color:var(--on); }
+  h1 { font-size:30px; margin:4px 0 12px; } h2 { font-size:25px; margin:36px 0 10px; }
+  fieldset { border:0; padding:0; margin:0 0 24px; min-width:0; }
+  legend, label { font-weight:700; display:block; padding:0; margin-bottom:8px; }
+  .row { display:grid; gap:10px; grid-template-columns:repeat(var(--n,2),minmax(0,1fr)); }
+  button, input, textarea { font:inherit; color:inherit; width:100%; min-height:64px; border:2px solid var(--line);
+    border-radius:12px; background:var(--card); padding:10px 12px; }
+  button { font-weight:700; touch-action:manipulation; overflow-wrap:anywhere; }
+  button[aria-pressed=true] { background:var(--on); border-color:var(--on); color:#fff; }
+  :focus-visible { outline:4px solid #d98200; outline-offset:2px; }
+  .chips { margin-bottom:10px; } .chips:empty { display:none; }
+  #count { font-size:34px; font-weight:800; text-align:center; align-self:center; }
+  .step { font-size:34px; min-height:76px; }
+  details { margin-bottom:24px; } summary { font-weight:700; min-height:64px; padding:16px 0; }
+  .gap { margin-top:16px; }
+  footer { position:fixed; inset:auto 0 0; background:var(--paper); border-top:2px solid var(--line); padding:10px 14px; }
+  footer > div { max-width:532px; margin:auto; }
+  #save { background:var(--on); border-color:var(--on); color:#fff; font-size:24px; min-height:72px; }
+  #save:disabled { opacity:.6; }
+  #msg { font-weight:700; margin:0 0 8px; } #msg:empty { display:none; } #msg.bad { color:var(--bad); }
+  .hunt { background:var(--card); border-radius:12px; padding:12px 14px; margin-bottom:10px; overflow-wrap:anywhere; }
+  .hunt p { margin:0; }
+</style>
+</head>
+<body>
+<main>
+  <p class="app">Martin County Management</p>
+  <h1>Save a hunt</h1>
+  <form id="form" novalidate>
+    <fieldset><label for="date">Date</label><input id="date" type="date"></fieldset>
+    <fieldset><legend>Session</legend><div class="row" data-pick="session" data-options="Morning|Evening"></div></fieldset>
+    <fieldset><label for="hunter">Hunter</label><div class="row chips" data-chips="hunter"></div>
+      <input id="hunter" autocomplete="off" placeholder="First name"></fieldset>
+    <fieldset><label for="stand">Stand or spot</label><div class="row chips" data-chips="stand"></div>
+      <input id="stand" autocomplete="off" placeholder="Stand name"></fieldset>
+    <fieldset><legend>Wind blowing from</legend>
+      <div class="row" style="--n:3" data-pick="from" data-options="NW|N|NE|W|Calm|E|SW|S|SE"></div>
+      <label for="speed" class="gap">Wind speed (mph)</label><input id="speed" type="number" inputmode="numeric" min="0" max="80"></fieldset>
+    <fieldset><legend>Deer seen</legend><div class="row" style="--n:3">
+      <button type="button" class="step" id="less" aria-label="One fewer deer">&minus;</button>
+      <output id="count">0</output>
+      <button type="button" class="step" id="more" aria-label="One more deer">+</button></div></fieldset>
+    <fieldset><legend>Shot taken?</legend><div class="row" data-pick="shot" data-options="No|Yes"></div></fieldset>
+    <fieldset><label for="result">What happened</label><textarea id="result" rows="3" placeholder="Saw nothing is worth writing too"></textarea></fieldset>
+    <details><summary>More: weapon, times, temperature, route</summary>
+      <fieldset><legend>Weapon</legend><div class="row" data-pick="weapon" data-options="Compound bow|Crossbow|Firearm|Muzzleloader"></div></fieldset>
+      <fieldset class="row"><div><label for="start">Start</label><input id="start" type="time"></div>
+        <div><label for="end">End</label><input id="end" type="time"></div></fieldset>
+      <fieldset><label for="temperature">Temperature (&deg;F)</label><input id="temperature" autocomplete="off" placeholder="48 falling to 42"></fieldset>
+      <fieldset><label for="route">Route in</label><textarea id="route" rows="2"></textarea></fieldset>
+    </details>
+  </form>
+  <h2>Saved hunts</h2>
+  <div id="list">Loading…</div>
+</main>
+<footer><div><p id="msg" role="status"></p><button id="save" type="button">Save hunt</button></div></footer>
+<script>
+const $ = id => document.getElementById(id);
+const TYPED = ['date', 'hunter', 'stand', 'speed', 'result', 'start', 'end', 'temperature', 'route'];
+const DRAFT = 'mcm-draft', LINK = 'mcm-link';
+let picks = {}, deer = 0, id = newId(), busy = false, link = {};
+
+function newId() { return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12); }
+function today() { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }
+function say(text, bad) { $('msg').textContent = text; $('msg').className = bad ? 'bad' : ''; }
+function button(text, press) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.textContent = text; b.onclick = press;
+  return b;
+}
+function show() {
+  $('count').textContent = deer;
+  document.querySelectorAll('[data-pick] button').forEach(b =>
+    b.setAttribute('aria-pressed', picks[b.parentNode.dataset.pick] === b.textContent));
+  document.querySelectorAll('[data-chips] button').forEach(b =>
+    b.setAttribute('aria-pressed', $(b.parentNode.dataset.chips).value === b.textContent));
+}
+// The draft survives a closed tab. Some browsers block storage here; the form still works without it.
+function changed() {
+  show(); say('');
+  try { localStorage.setItem(DRAFT, JSON.stringify({ id, picks, deer, typed: TYPED.map(f => $(f).value) })); } catch (e) {}
+}
+function reset() {
+  picks = {}; deer = 0; id = newId();
+  TYPED.forEach(f => { if (f !== 'hunter') $(f).value = ''; });
+  $('date').value = today();
+  try { localStorage.removeItem(DRAFT); } catch (e) {}
+  show();
+}
+// The personal link carries the script ID and key after the #, which browsers never send to the web host.
+function readLink() {
+  const part = new URLSearchParams(location.hash.slice(1));
+  link = { app: part.get('app') || '', key: part.get('key') || '' };
+  try {
+    if (link.app && link.key) localStorage.setItem(LINK, JSON.stringify(link));
+    else link = JSON.parse(localStorage.getItem(LINK)) || link;
+  } catch (e) {}
+}
+// No cookies are sent, so it does not matter which Google accounts this browser is signed in to.
+async function ask(request) {
+  if (!/^[\w-]{20,200}$/.test(link.app) || !link.key) throw new Error('Open the log with your own personal link.');
+  let answer;
+  try {
+    const reply = await fetch(`https://script.google.com/macros/s/${link.app}/exec`, {
+      method: 'POST', credentials: 'omit', signal: AbortSignal.timeout(40000),
+      body: JSON.stringify({ ...request, key: link.key }) });
+    answer = await reply.json();
+  } catch (e) {
+    throw new Error('No answer from the log. Check your signal and try again.');
+  }
+  if (answer.error) throw new Error(answer.error);
+  return answer.hunts;
+}
+function load() {
+  readLink();
+  ask({ action: 'list' }).then(list).catch(e => { $('list').textContent = 'Could not load. ' + e.message; });
+}
+function list(hunts) {
+  $('list').replaceChildren(...hunts.map(h => {
+    const card = document.createElement('div'); card.className = 'hunt';
+    [`${h.date} ${h.session}`, `${h.hunter} · ${h.stand}`, `Wind ${h.wind} · Deer ${h['deer seen']} · Shot: ${h.shot}`, h.result]
+      .filter(Boolean).forEach((t, i) => {
+        const p = document.createElement('p'); p.textContent = t;
+        if (!i) p.style.fontWeight = 700;
+        card.append(p);
+      });
+    return card;
+  }));
+  if (!hunts.length) $('list').textContent = 'No hunts saved yet.';
+  for (const f of ['hunter', 'stand']) {
+    const names = [...new Set((f === 'stand' ? ['On the ground'] : []).concat(hunts.map(h => h[f])))].filter(Boolean).slice(0, 6);
+    document.querySelector(`[data-chips=${f}]`).replaceChildren(...names.map(n => button(n, () => { $(f).value = n; changed(); })));
+  }
+  show();
+}
+function save() {
+  if (busy) return;
+  const needs = [['date', $('date').value], ['session', picks.session], ['hunter', $('hunter').value.trim()],
+    ['stand or spot', $('stand').value.trim()], ['wind direction', picks.from],
+    ['wind speed', picks.from === 'Calm' || $('speed').value], ['shot taken', picks.shot]].filter(n => !n[1]).map(n => n[0]);
+  if (needs.length) return say('Still needed: ' + needs.join(', '), true);
+  const hunt = { id, session: picks.session, shot: picks.shot, weapon: picks.weapon || '', 'deer seen': String(deer),
+    wind: picks.from === 'Calm' ? 'Calm' : `${picks.from} ${$('speed').value} mph` };
+  TYPED.forEach(f => { if (f !== 'speed') hunt[f] = $(f).value.trim(); });
+  busy = $('save').disabled = true; say('Saving…');
+  const done = () => { busy = $('save').disabled = false; };
+  ask({ action: 'save', hunt })
+    .then(hunts => { done(); reset(); list(hunts); say('Saved.'); })
+    .catch(e => { done(); say('Not saved. ' + e.message + ' Your entry is still here.', true); });
+}
+
+document.querySelectorAll('[data-pick]').forEach(box => box.append(...box.dataset.options.split('|').map(o =>
+  button(o, () => { picks[box.dataset.pick] = o; changed(); }))));
+$('less').onclick = () => { deer = Math.max(0, deer - 1); changed(); };
+$('more').onclick = () => { deer++; changed(); };
+$('form').oninput = changed;
+$('form').onsubmit = e => e.preventDefault();
+$('save').onclick = save;
+function restore() {
+  $('date').value = today();
+  try {
+    const d = JSON.parse(localStorage.getItem(DRAFT));
+    if (d) { id = d.id; picks = d.picks; deer = d.deer; TYPED.forEach((f, i) => { $(f).value = d.typed[i] || ''; }); }
+  } catch (e) {}
+  show();
+}
+restore();
+load();
+</script>
+</body>
+</html>
