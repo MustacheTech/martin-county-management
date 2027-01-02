@@ -210,8 +210,8 @@ const DOING = ['Walking', 'Feeding', 'Nose down', 'Chasing', 'Running', 'Looking
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 const TURN = { 'Left to right': 2, 'Toward camera': 4, 'Right to left': 6, Away: 0 }; // eighths of a circle from the way the camera points
 const WAYS = { N: 'north', NE: 'northeast', E: 'east', SE: 'southeast', S: 'south', SW: 'southwest', W: 'west', NW: 'northwest' };
-const SIGHTING = 'mcm-sighting', LISTOF = { item: 'items', task: 'tasks', sighting: 'sightings', check: 'checks' };
-const TYPING = ['item', 'task', 'sighting', 'check'];
+const SIGHTING = 'mcm-sighting', LISTOF = { item: 'items', task: 'tasks', sighting: 'sightings', check: 'checks', camera: 'cameras' };
+const TYPING = ['item', 'task', 'sighting', 'check', 'camera'];
 const EMPTY = { hunts: [], items: [], tasks: [], people: [], cameras: [], bucks: [], sightings: [], checks: [] };
 let data = { ...EMPTY, ...stored(DATA) }, memory = [], sending = false, here = { at: 'home' }, last = null, lastCheck = 0, search = '', trouble = '';
 
@@ -227,13 +227,13 @@ function press(text, act, className = '') { const b = button(text, act); b.class
 // What the Sheet last said, plus everything still waiting to be sent.
 function now() {
   const items = data.items.map(i => ({ ...i })), tasks = data.tasks.map(t => ({ ...t }));
-  const all = { items, tasks, sightings: data.sightings.map(s => ({ ...s })), checks: [...data.checks] };
+  const all = { items, tasks, sightings: data.sightings.map(s => ({ ...s })), checks: [...data.checks], cameras: data.cameras.map(c => ({ ...c })) };
   for (const op of queue()) {
     if (op.what === 'count') { const i = items.find(x => x.id === op.item); if (i) i.have = Math.max(0, i.have + op.by); continue; }
     const list = all[LISTOF[op.what]], given = op[op.what], old = list.find(x => x.id === given.id);
     if (old) Object.assign(old, given, op.what === 'item' ? { have: old.have } : {}); else list.push({ ...given });
   }
-  for (const k of ['items', 'sightings', 'checks']) all[k] = all[k].filter(x => !x.hidden);
+  for (const k of ['items', 'sightings', 'checks', 'cameras']) all[k] = all[k].filter(x => !x.hidden);
   return all;
 }
 function shortage(all) {
@@ -241,6 +241,15 @@ function shortage(all) {
     const uses = all.tasks.filter(t => t.status !== 'Done' && t.needs.includes(item.id));
     return { item, uses, short: Math.max(item.want, uses.length ? 1 : 0) - item.have };
   }).filter(s => s.short > 0);
+}
+// The newest entry for a camera on a date: where it was and which way it pointed then.
+function setup(cameras, name, date = '9999') {
+  return cameras.filter(c => c.name === name && (c.since || '') <= date).sort((a, b) => (a.since || '').localeCompare(b.since || '')).pop();
+}
+function names(cameras) { return [...new Set(cameras.map(c => c.name))]; }
+function headed(cameras, s) {
+  const at = COMPASS.indexOf(setup(cameras, s.camera, s.date)?.faces), turn = TURN[s.direction];
+  return at < 0 || turn === undefined ? '' : COMPASS[(at + turn) % 8];
 }
 function add(op) { setQueue([...queue(), { ...op, id: newId() }]); trouble = ''; send(); }
 
@@ -399,7 +408,7 @@ const SCREENS = {
       direction: '', doing: [], buck: [], antlers: '', views: [], marks: '', notes: '' };
     const kept = stored(SIGHTING), s = old || { ...clean, ...(kept?.saved && kept.saved !== today() ? { camera: kept.camera } : kept) };
     $('title').textContent = old ? 'Change a sighting' : 'Camera sighting';
-    const camera = choices('Camera', [...new Set([...data.cameras.map(c => c.name), s.camera])].filter(Boolean), [s.camera]);
+    const camera = choices('Camera', [...new Set([...names(all.cameras), s.camera])].filter(Boolean), [s.camera]);
     const date = field('Date on the photo', { type: 'date', value: s.date }), time = field('Time on the photo', { type: 'time', value: s.time });
     const got = choices('What was it?', GOT, [s.got]), deer = el('div', ''), buck = el('div', '');
     const counts = { bucks: stepper('Bucks', s.bucks), does: stepper('Does', s.does), fawns: stepper('Fawns', s.fawns), unsure: stepper("Deer, can't tell which", s.unsure) };
@@ -412,9 +421,8 @@ const SCREENS = {
     const notes = field('Notes', { value: s.notes, rows: 2 }, 'textarea');
     deer.append(...Object.values(counts)); direction.append(way); buck.append(el('h2', 'About the buck'), know, named, antlers, marks); named.append(which, fresh);
     const heading = () => {
-      if (old && camera.picked()[0] === old.camera && direction.picked()[0] === old.direction) return old.heading; // the camera may have been turned since
-      const at = COMPASS.indexOf(data.cameras.find(c => c.name === camera.picked()[0])?.faces), turn = TURN[direction.picked()[0]];
-      return at < 0 || turn === undefined ? '' : COMPASS[(at + turn) % 8];
+      const s = { camera: camera.picked()[0], date: date.input.value, direction: direction.picked()[0] };
+      return old && ['camera', 'date', 'direction'].every(k => s[k] === old[k]) ? old.heading : headed(all.cameras, s);
     };
     const knows = () => know.picked()[0] === KNOW;
     const read = () => ({ id: s.id, camera: camera.picked()[0] || '', date: date.input.value, time: time.input.value, got: got.picked()[0],
@@ -422,7 +430,7 @@ const SCREENS = {
       buck: knows() ? which.picked() : ['Unsure'], fresh: knows() ? fresh.input.value.trim().replace(/,/g, '') : '', antlers: antlers.picked()[0] || '', views: s.views, marks: marks.input.value.trim(), notes: notes.input.value.trim() });
     const paint = () => {
       deer.hidden = got.picked()[0] !== 'Deer'; buck.hidden = deer.hidden || !counts.bucks.value(); named.hidden = !knows();
-      way.textContent = heading() ? `Going ${WAYS[heading()]}` : '';
+      way.textContent = heading() ? `Going ${WAYS[heading()]}` : camera.picked()[0] && direction.picked()[0] in TURN ? 'No camera direction on file for that date.' : '';
     };
     const form = el('div', ''), touched = () => { paint(); say(''); if (!old) keep(SIGHTING, read()); };
     form.append(camera, date, time, got, deer, direction, doing, buck, notes);
@@ -449,12 +457,58 @@ const SCREENS = {
     const last = all.checks.map(c => c.through).sort().pop(), recent = [...all.sightings].sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time)).slice(0, 30);
     return [...(trouble ? waiting() : []), ...(data.cameras.length ? [] : [el('p', 'The camera list has not loaded yet.', { className: 'note miss' })]), form,
       el('h2', 'Done with all the photos?'), el('p', last ? `Checked through ${last}.` : 'No checks saved yet.', { className: 'note' }),
-      press('Finished checking', () => go('check')), el('h2', 'Saved sightings'),
+      press('Finished checking', () => go('check')),
+      ...(data.cameras[0]?.id ? [el('h2', 'Cameras'), press('Add or move a camera', () => go('cameras'))] : []), el('h2', 'Saved sightings'),
       ...(recent.length ? recent.map(sightingCard) : [el('p', 'No sightings saved yet.')])];
   },
-  check() {
+  cameras(all) {
+    $('title').textContent = 'Cameras';
+    return [...(trouble ? waiting() : []), press('Add a camera', () => go('camera')), el('p', 'Moved or turned one? Tap it.', { className: 'note gap' }),
+      ...names(all.cameras).sort().map(name => {
+        const c = setup(all.cameras, name), card = press(name, () => go('camera', { name }), 'task');
+        card.append(el('small', [c.faces ? 'Faces ' + WAYS[c.faces] : 'No direction yet', c.since && 'since ' + c.since, c.place].filter(Boolean).join(' · ')));
+        return card;
+      })];
+  },
+  camera(all) {
+    const old = here.name && setup(all.cameras, here.name), MOVED = 'Moved or turned';
+    if (here.name && !old) return [el('p', 'This camera is off the list.')];
+    $('title').textContent = old ? old.name : 'Add a camera';
+    const name = field('Camera name', { maxLength: 60 }), what = choices('What changed?', [MOVED, 'Fix a mistake'], [MOVED]);
+    const faces = choices('Which way does it face?', COMPASS, [old?.faces]), since = field('Date it went up', { type: 'date', value: today(), max: today() });
+    const place = field('Where it is, in words', { maxLength: 200, value: old?.place || '', placeholder: 'Creek crossing by the big oak' });
+    faces.querySelector('.row').style.setProperty('--n', 4);
+    const moved = () => what.picked()[0] === MOVED, paint = () => {
+      since.querySelector('label').textContent = !old || !moved() ? 'Date it went up here' : 'Date it moved or turned';
+      since.input.value = moved() ? today() : old.since || '';
+    };
+    what.addEventListener('click', e => { if (e.target.closest('button')) paint(); });
+    paint();
+    $('save').onclick = () => {
+      const called = old ? old.name : name.input.value.trim().replace(/,/g, ''), day = since.input.value, fix = old && !moved();
+      if (!called) return say('Give the camera a name.', true);
+      if (!old && names(all.cameras).some(n => n.toLowerCase() === called.toLowerCase())) return say('That name is taken. Tap that camera in the list if it moved.', true);
+      if (!faces.picked()[0]) return say('Choose which way it faces.', true);
+      if (day > today() || (!day && !(fix && !old.since))) return say('Choose a date, today or earlier.', true);
+      if (old && !fix && day <= (old.since || '')) return say(`Choose a date after ${old.since}, or tap Fix a mistake.`, true);
+      if (fix && all.cameras.some(c => c.name === called && c.id !== old.id && (c.since || '') >= day)) return say('That is before its last move. Choose a later date.', true);
+      const camera = { id: fix ? old.id : newId(), name: called, faces: faces.picked()[0], since: day, place: place.input.value.trim(), hidden: '' };
+      add({ what: 'camera', camera });
+      // Sightings already saved for those dates get the right direction too.
+      const from = fix && (old.since || '') < day ? old.since || '' : day, { cameras, sightings } = now();
+      const wrong = sightings.filter(s => s.camera === called && s.date >= from && setup(cameras, called, s.date) && headed(cameras, s) !== s.heading);
+      wrong.forEach(s => add({ what: 'sighting', sighting: { ...s, heading: headed(cameras, s) } }));
+      history.back();
+    };
+    if (!old) return [name, faces, since, place];
+    return [what, faces, since, place, el('p', 'Gone to a whole new area? Add it as a new camera and stop using this one, so the two spots stay apart.', { className: 'note' }),
+      twice('Stop using this camera', 'Tap again to take it off the list', () => {
+        all.cameras.filter(c => c.name === old.name).forEach(c => add({ what: 'camera', camera: { ...c, hidden: 'yes' } })); history.back();
+      })];
+  },
+  check(all) {
     $('title').textContent = 'Finished checking';
-    const through = field('Every photo is checked through', { type: 'date', value: today(1), max: today() }), down = choices('Any camera not working?', data.cameras.map(c => c.name), [], true);
+    const through = field('Every photo is checked through', { type: 'date', value: today(1), max: today() }), down = choices('Any camera not working?', names(all.cameras), [], true);
     $('save').onclick = () => {
       if (!through.input.value || through.input.value > today()) return say('Choose a date, today or earlier.', true);
       add({ what: 'check', check: { id: newId(), through: through.input.value, down: down.picked() } }); history.back();
