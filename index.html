@@ -207,7 +207,7 @@ const LISTS = {
 const STATUSES = ['Up Next', 'In Progress', 'Backlog', 'Done'];
 const GOT = ['Deer', 'Other animal'], DIRECTIONS = ['Left to right', 'Right to left', 'Toward camera', 'Away', 'Stayed put', 'Not sure'];
 const DOING = ['Walking', 'Feeding', 'Nose down', 'Chasing', 'Running', 'Looking around'], ANTLERS = ['Both', 'One', 'None', "Can't tell"];
-const VIEWS = ['Left side', 'Right side', 'Face', 'Rear and legs'], COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 const TURN = { 'Left to right': 2, 'Toward camera': 4, 'Right to left': 6, Away: 0 }; // eighths of a circle from the way the camera points
 const WAYS = { N: 'north', NE: 'northeast', E: 'east', SE: 'southeast', S: 'south', SW: 'southwest', W: 'west', NW: 'northwest' };
 const SIGHTING = 'mcm-sighting', LISTOF = { item: 'items', task: 'tasks', sighting: 'sightings', check: 'checks' };
@@ -404,21 +404,24 @@ const SCREENS = {
     const got = choices('What was it?', GOT, [s.got]), deer = el('div', ''), buck = el('div', '');
     const counts = { bucks: stepper('Bucks', s.bucks), does: stepper('Does', s.does), fawns: stepper('Fawns', s.fawns), unsure: stepper("Deer, can't tell which", s.unsure) };
     const direction = choices('Which way was it going?', DIRECTIONS, [s.direction]), way = el('p', '', { className: 'note' }), doing = choices('What was it doing?', DOING, s.doing, true);
-    const known = [...new Set([...data.bucks, ...all.sightings.flatMap(x => x.buck), ...s.buck])], which = choices('Which buck?', [...new Set([...known, 'Unsure'])], s.buck, true);
-    const fresh = field('New buck? Give him a name', { maxLength: 60, value: s.fresh || '' }), antlers = choices('Antlers', ANTLERS, [s.antlers]), views = choices('Views saved', VIEWS, s.views, true);
+    const known = [...new Set([...data.bucks, ...all.sightings.flatMap(x => x.buck), ...s.buck])], KNOW = 'I know this buck';
+    const know = choices('Which buck?', ['Unsure', KNOW], [s.fresh || s.buck.some(b => b !== 'Unsure') ? KNOW : 'Unsure']), named = el('div', '');
+    const which = choices('His name', [...new Set([...known.filter(b => b !== 'Unsure'), 'Unsure'])], s.buck, true);
+    const fresh = field('Or a new name', { maxLength: 60, value: s.fresh || '' }), antlers = choices('Antlers still on?', ANTLERS, [s.antlers]);
     const marks = field('Marks and body', { value: s.marks, rows: 3, placeholder: 'Ears, scars, throat patch, face, limp, neck, belly' }, 'textarea');
     const notes = field('Notes', { value: s.notes, rows: 2 }, 'textarea');
-    deer.append(...Object.values(counts)); direction.append(way); buck.append(el('h2', 'About the buck'), which, fresh, antlers, views, marks);
+    deer.append(...Object.values(counts)); direction.append(way); buck.append(el('h2', 'About the buck'), know, named, antlers, marks); named.append(which, fresh);
     const heading = () => {
       if (old && camera.picked()[0] === old.camera && direction.picked()[0] === old.direction) return old.heading; // the camera may have been turned since
       const at = COMPASS.indexOf(data.cameras.find(c => c.name === camera.picked()[0])?.faces), turn = TURN[direction.picked()[0]];
       return at < 0 || turn === undefined ? '' : COMPASS[(at + turn) % 8];
     };
+    const knows = () => know.picked()[0] === KNOW;
     const read = () => ({ id: s.id, camera: camera.picked()[0] || '', date: date.input.value, time: time.input.value, got: got.picked()[0],
       ...Object.fromEntries(Object.entries(counts).map(([k, c]) => [k, c.value()])), direction: direction.picked()[0] || '', heading: heading(), doing: doing.picked(),
-      buck: which.picked(), fresh: fresh.input.value.trim().replace(/,/g, ''), antlers: antlers.picked()[0] || '', views: views.picked(), marks: marks.input.value.trim(), notes: notes.input.value.trim() });
+      buck: knows() ? which.picked() : ['Unsure'], fresh: knows() ? fresh.input.value.trim().replace(/,/g, '') : '', antlers: antlers.picked()[0] || '', views: s.views, marks: marks.input.value.trim(), notes: notes.input.value.trim() });
     const paint = () => {
-      deer.hidden = got.picked()[0] !== 'Deer'; buck.hidden = deer.hidden || !counts.bucks.value();
+      deer.hidden = got.picked()[0] !== 'Deer'; buck.hidden = deer.hidden || !counts.bucks.value(); named.hidden = !knows();
       way.textContent = heading() ? `Going ${WAYS[heading()]}` : '';
     };
     const form = el('div', ''), touched = () => { paint(); say(''); if (!old) keep(SIGHTING, read()); };
@@ -427,11 +430,11 @@ const SCREENS = {
     form.addEventListener('input', touched);
     paint();
     $('save').onclick = () => {
-      const { fresh: named, ...got } = read(), isDeer = got.got === 'Deer';
+      const { fresh: newName, ...got } = read(), isDeer = got.got === 'Deer';
       const needs = [['camera', got.camera], ['date', got.date], ['time', got.time], ['how many deer', !isDeer || got.bucks + got.does + got.fawns + got.unsure],
-        ['which way it was going', got.direction], ['what animal it was, in Notes', isDeer || got.notes]].filter(n => !n[1]).map(n => n[0]);
+        ['which buck, or tap Unsure', !isDeer || !got.bucks || newName || got.buck.length], ['which way it was going', got.direction], ['what animal it was, in Notes', isDeer || got.notes]].filter(n => !n[1]).map(n => n[0]);
       if (needs.length) return say('Still needed: ' + needs.join(', '), true);
-      if (named) got.buck = [...new Set([...got.buck, named])];
+      if (newName) got.buck = [...new Set([...got.buck, newName])];
       if (!isDeer) Object.assign(got, { bucks: 0, does: 0, fawns: 0, unsure: 0 });
       if (!got.bucks) Object.assign(got, { buck: [], antlers: '', views: [], marks: '' });
       add({ what: 'sighting', sighting: got });
