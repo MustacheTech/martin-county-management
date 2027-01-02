@@ -47,6 +47,7 @@
   .line .got { position:relative; padding-left:46px; }
   .amount { grid-column:1/-1; }
   .task { text-align:left; margin-bottom:10px; }
+  .count { --n:3; } .count output { font-size:34px; font-weight:800; text-align:center; align-self:center; }
   #undo { margin-bottom:8px; } .note { margin:0 0 16px; }
   .hunt { background:var(--card); border-radius:12px; padding:12px 14px; margin-bottom:10px; overflow-wrap:anywhere; }
   .hunt p { margin:0; }
@@ -95,7 +96,7 @@ const DRAFT = 'mcm-draft', LINK = 'mcm-link';
 let picks = {}, deer = 0, id = newId(), busy = false, link = {};
 
 function newId() { return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12); }
-function today() { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }
+function today(back = 0) { const d = new Date(); d.setDate(d.getDate() - back); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }
 function say(text, bad) { $('msg').textContent = text; $('msg').className = bad ? 'bad' : ''; }
 function button(text, press) {
   const b = document.createElement('button');
@@ -204,8 +205,15 @@ const LISTS = {
   hardware: { title: 'Hardware list', places: ['Hardware'], verb: 'Get', none: 'Nothing to buy.' },
   truck: { title: 'Truck list', places: TRUCK, verb: 'Load', none: 'Nothing to load.' } };
 const STATUSES = ['Up Next', 'In Progress', 'Backlog', 'Done'];
-const EMPTY = { hunts: [], items: [], tasks: [], people: [] };
-let data = stored(DATA) || EMPTY, memory = [], sending = false, here = { at: 'home' }, last = null, lastCheck = 0, search = '', trouble = '';
+const GOT = ['Deer', 'Other animal'], DIRECTIONS = ['Left to right', 'Right to left', 'Toward camera', 'Away', 'Stayed put', 'Not sure'];
+const DOING = ['Walking', 'Feeding', 'Nose down', 'Chasing', 'Running', 'Looking around'], ANTLERS = ['Both', 'One', 'None', "Can't tell"];
+const VIEWS = ['Left side', 'Right side', 'Face', 'Rear and legs'], COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+const TURN = { 'Left to right': 2, 'Toward camera': 4, 'Right to left': 6, Away: 0 }; // eighths of a circle from the way the camera points
+const WAYS = { N: 'north', NE: 'northeast', E: 'east', SE: 'southeast', S: 'south', SW: 'southwest', W: 'west', NW: 'northwest' };
+const SIGHTING = 'mcm-sighting', LISTOF = { item: 'items', task: 'tasks', sighting: 'sightings', check: 'checks' };
+const TYPING = ['item', 'task', 'sighting', 'check'];
+const EMPTY = { hunts: [], items: [], tasks: [], people: [], cameras: [], bucks: [], sightings: [], checks: [] };
+let data = { ...EMPTY, ...stored(DATA) }, memory = [], sending = false, here = { at: 'home' }, last = null, lastCheck = 0, search = '', trouble = '';
 
 function stored(name) { try { return JSON.parse(localStorage.getItem(name)); } catch (e) { return null; } }
 function keep(name, value) { try { localStorage.setItem(name, JSON.stringify(value)); return true; } catch (e) { return false; } }
@@ -219,12 +227,14 @@ function press(text, act, className = '') { const b = button(text, act); b.class
 // What the Sheet last said, plus everything still waiting to be sent.
 function now() {
   const items = data.items.map(i => ({ ...i })), tasks = data.tasks.map(t => ({ ...t }));
+  const all = { items, tasks, sightings: data.sightings.map(s => ({ ...s })), checks: [...data.checks] };
   for (const op of queue()) {
     if (op.what === 'count') { const i = items.find(x => x.id === op.item); if (i) i.have = Math.max(0, i.have + op.by); continue; }
-    const list = op.what === 'item' ? items : tasks, given = op[op.what], old = list.find(x => x.id === given.id);
+    const list = all[LISTOF[op.what]], given = op[op.what], old = list.find(x => x.id === given.id);
     if (old) Object.assign(old, given, op.what === 'item' ? { have: old.have } : {}); else list.push({ ...given });
   }
-  return { items: items.filter(i => !i.hidden), tasks };
+  for (const k of ['items', 'sightings', 'checks']) all[k] = all[k].filter(x => !x.hidden);
+  return all;
 }
 function shortage(all) {
   return all.items.map(item => {
@@ -242,9 +252,11 @@ async function send() {
     const answer = await ask(ops.length ? { action: 'change', ops: ops.slice(0, 200) } : { action: 'all' });
     const sent = new Set(ops.slice(0, 200).map(o => o.id));
     setQueue(queue().filter(o => !sent.has(o.id)));
-    data = { hunts: answer.hunts, items: answer.items, tasks: answer.tasks, people: answer.people };
+    const early = TYPING.includes(here.at) && !data.cameras.length; // opened before the camera list arrived
+    data = Object.fromEntries(Object.keys(EMPTY).map(k => [k, answer[k] || []]));
     keep(DATA, data); trouble = ''; sending = false;
     list(data.hunts);
+    if (early && ['sighting', 'check'].includes(here.at)) draw();
     if (answer.refused?.length) say('One change was not saved. ' + answer.refused[0].why, true);
     if (queue().length) send();
   } catch (e) {
@@ -252,7 +264,7 @@ async function send() {
     if (/does not open/.test(e.message)) { data = EMPTY; try { localStorage.removeItem(DATA); } catch (x) {} }
     if (!data.hunts.length) $('list').textContent = 'Could not load. ' + e.message;
   }
-  if (!['item', 'task'].includes(here.at) && !document.querySelector('.amount')) draw(); // never wipe what is being typed
+  if (!TYPING.includes(here.at) && !document.querySelector('.amount')) draw(); // never wipe what is being typed
 }
 
 // Screens. The phone's own Back button works too, and the address never changes, so the personal link stays in it.
@@ -265,8 +277,8 @@ function draw() {
   const screen = LISTS[here.at] ? 'list' : here.at, spot = document.activeElement?.dataset?.k;
   $('home-link').hidden = here.at === 'home';
   $('hunts').hidden = here.at !== 'hunt'; $('view').hidden = here.at === 'hunt';
-  $('save').hidden = !['hunt', 'item', 'task'].includes(here.at);
-  $('save').textContent = here.at === 'hunt' ? 'Save hunt' : 'Save'; $('save').onclick = save;
+  $('save').hidden = !['hunt', ...TYPING].includes(here.at);
+  $('save').textContent = { hunt: 'Save hunt', sighting: 'Save sighting' }[here.at] || 'Save'; $('save').onclick = save;
   $('undo').hidden = !last;
   $('title').textContent = 'Save a hunt';
   if (screen !== 'hunt') $('view').replaceChildren(...SCREENS[screen](now()));
@@ -299,7 +311,7 @@ const SCREENS = {
     return [...waiting(),
       ...Object.entries(LISTS).map(([at, l]) => row(l.title, at, short.filter(s => l.places.includes(s.item.place)).length)),
       row('Supplies and tools', 'supplies'), row('Property tasks', 'tasks', all.tasks.filter(t => t.status !== 'Done').length, true),
-      row('Hunts', 'hunt')];
+      ...(data.cameras.length ? [row('Camera sighting', 'sighting')] : []), row('Hunts', 'hunt')];
   },
   list(all) {
     const l = LISTS[here.at], short = shortage(all).filter(s => l.places.includes(s.item.place)), out = waiting();
@@ -361,9 +373,7 @@ const SCREENS = {
     };
     const out = [name, have, want, place];
     if (old) {
-      let sure = false;
-      const stop = press('Stop tracking this item', () => {
-        if (!sure) { sure = true; stop.textContent = 'Tap again to take it off every list'; return; }
+      const stop = twice('Stop tracking this item', 'Tap again to take it off every list', () => {
         add({ what: 'item', item: { ...read('yes'), name: old.name, place: old.place, want: old.want } }); history.back();
       });
       out.push(stop);
@@ -382,8 +392,93 @@ const SCREENS = {
       history.back();
     };
     return [name, status, who, zone, needs, notes];
+  },
+  // One visit by one group of animals, however many photos it took. New ones keep the camera and date for the next.
+  sighting(all) {
+    const old = all.sightings.find(s => s.id === here.id), clean = { id: newId(), camera: '', date: today(), time: '', got: 'Deer', bucks: 0, does: 0, fawns: 0, unsure: 0,
+      direction: '', doing: [], buck: [], antlers: '', views: [], marks: '', notes: '' };
+    const kept = stored(SIGHTING), s = old || { ...clean, ...(kept?.saved && kept.saved !== today() ? { camera: kept.camera } : kept) };
+    $('title').textContent = old ? 'Change a sighting' : 'Camera sighting';
+    const camera = choices('Camera', [...new Set([...data.cameras.map(c => c.name), s.camera])].filter(Boolean), [s.camera]);
+    const date = field('Date on the photo', { type: 'date', value: s.date }), time = field('Time on the photo', { type: 'time', value: s.time });
+    const got = choices('What was it?', GOT, [s.got]), deer = el('div', ''), buck = el('div', '');
+    const counts = { bucks: stepper('Bucks', s.bucks), does: stepper('Does', s.does), fawns: stepper('Fawns', s.fawns), unsure: stepper("Deer, can't tell which", s.unsure) };
+    const direction = choices('Which way was it going?', DIRECTIONS, [s.direction]), way = el('p', '', { className: 'note' }), doing = choices('What was it doing?', DOING, s.doing, true);
+    const known = [...new Set([...data.bucks, ...all.sightings.flatMap(x => x.buck), ...s.buck])], which = choices('Which buck?', [...new Set([...known, 'Unsure'])], s.buck, true);
+    const fresh = field('New buck? Give him a name', { maxLength: 60, value: s.fresh || '' }), antlers = choices('Antlers', ANTLERS, [s.antlers]), views = choices('Views saved', VIEWS, s.views, true);
+    const marks = field('Marks and body', { value: s.marks, rows: 3, placeholder: 'Ears, scars, throat patch, face, limp, neck, belly' }, 'textarea');
+    const notes = field('Notes', { value: s.notes, rows: 2 }, 'textarea');
+    deer.append(...Object.values(counts)); direction.append(way); buck.append(el('h2', 'About the buck'), which, fresh, antlers, views, marks);
+    const heading = () => {
+      if (old && camera.picked()[0] === old.camera && direction.picked()[0] === old.direction) return old.heading; // the camera may have been turned since
+      const at = COMPASS.indexOf(data.cameras.find(c => c.name === camera.picked()[0])?.faces), turn = TURN[direction.picked()[0]];
+      return at < 0 || turn === undefined ? '' : COMPASS[(at + turn) % 8];
+    };
+    const read = () => ({ id: s.id, camera: camera.picked()[0] || '', date: date.input.value, time: time.input.value, got: got.picked()[0],
+      ...Object.fromEntries(Object.entries(counts).map(([k, c]) => [k, c.value()])), direction: direction.picked()[0] || '', heading: heading(), doing: doing.picked(),
+      buck: which.picked(), fresh: fresh.input.value.trim().replace(/,/g, ''), antlers: antlers.picked()[0] || '', views: views.picked(), marks: marks.input.value.trim(), notes: notes.input.value.trim() });
+    const paint = () => {
+      deer.hidden = got.picked()[0] !== 'Deer'; buck.hidden = deer.hidden || !counts.bucks.value();
+      way.textContent = heading() ? `Going ${WAYS[heading()]}` : '';
+    };
+    const form = el('div', ''), touched = () => { paint(); say(''); if (!old) keep(SIGHTING, read()); };
+    form.append(camera, date, time, got, deer, direction, doing, buck, notes);
+    form.addEventListener('click', e => { if (e.target.closest('button')) touched(); });
+    form.addEventListener('input', touched);
+    paint();
+    $('save').onclick = () => {
+      const { fresh: named, ...got } = read(), isDeer = got.got === 'Deer';
+      const needs = [['camera', got.camera], ['date', got.date], ['time', got.time], ['how many deer', !isDeer || got.bucks + got.does + got.fawns + got.unsure],
+        ['which way it was going', got.direction], ['what animal it was, in Notes', isDeer || got.notes]].filter(n => !n[1]).map(n => n[0]);
+      if (needs.length) return say('Still needed: ' + needs.join(', '), true);
+      if (named) got.buck = [...new Set([...got.buck, named])];
+      if (!isDeer) Object.assign(got, { bucks: 0, does: 0, fawns: 0, unsure: 0 });
+      if (!got.bucks) Object.assign(got, { buck: [], antlers: '', views: [], marks: '' });
+      add({ what: 'sighting', sighting: got });
+      if (old) return history.back();
+      keep(SIGHTING, { camera: got.camera, date: got.date, saved: today() });
+      draw(); scrollTo(0, 0); say('Saved. Ready for the next one.');
+    };
+    if (old) {
+      form.append(twice('Take this sighting off the list', 'Tap again to take it off', () => { add({ what: 'sighting', sighting: { ...old, hidden: 'yes' } }); history.back(); }));
+      return [form];
+    }
+    const last = all.checks.map(c => c.through).sort().pop(), recent = [...all.sightings].sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time)).slice(0, 30);
+    return [...(trouble ? waiting() : []), ...(data.cameras.length ? [] : [el('p', 'The camera list has not loaded yet.', { className: 'note miss' })]), form,
+      el('h2', 'Done with all the photos?'), el('p', last ? `Checked through ${last}.` : 'No checks saved yet.', { className: 'note' }),
+      press('Finished checking', () => go('check')), el('h2', 'Saved sightings'),
+      ...(recent.length ? recent.map(sightingCard) : [el('p', 'No sightings saved yet.')])];
+  },
+  check() {
+    $('title').textContent = 'Finished checking';
+    const through = field('Every photo is checked through', { type: 'date', value: today(1), max: today() }), down = choices('Any camera not working?', data.cameras.map(c => c.name), [], true);
+    $('save').onclick = () => {
+      if (!through.input.value || through.input.value > today()) return say('Choose a date, today or earlier.', true);
+      add({ what: 'check', check: { id: newId(), through: through.input.value, down: down.picked() } }); history.back();
+    };
+    return [el('p', 'After this, a day with no sighting means a working camera saw nothing.', { className: 'note' }), through, down];
   }
 };
+function stepper(label, n) {
+  const box = el('fieldset', ''), row = el('div', '', { className: 'row count' }), out = el('output', n);
+  const by = d => () => { n = Math.min(99, Math.max(0, n + d)); out.textContent = n; }, less = press('\u2212', by(-1), 'step'), more = press('+', by(1), 'step');
+  less.setAttribute('aria-label', 'Fewer: ' + label); more.setAttribute('aria-label', 'More: ' + label);
+  row.append(less, out, more); box.append(el('legend', label), row);
+  box.value = () => n;
+  return box;
+}
+function twice(text, again, act) {
+  let sure = false;
+  const b = press(text, () => { if (sure) return act(); sure = true; b.textContent = again; });
+  return b;
+}
+function sightingCard(s) {
+  const card = press(`${s.date} ${s.time} · ${s.camera}`, () => go('sighting', { id: s.id }), 'task');
+  const some = [[s.bucks, 'buck'], [s.does, 'doe'], [s.fawns, 'fawn'], [s.unsure, 'unsure']].filter(x => x[0]).map(([n, w]) => `${n} ${w}${n > 1 && w !== 'unsure' ? 's' : ''}`);
+  card.append(el('small', [some.join(', ') || s.got, s.buck.join(', '), s.heading ? 'going ' + WAYS[s.heading] : s.direction, s.doing.join(', ').toLowerCase()].filter(Boolean).join(' · ')));
+  if (s.notes) card.append(el('small', s.notes));
+  return card;
+}
 
 function buyLine({ item, uses, short }, l) {
   const line = el('div', '', { className: 'line buy' });
